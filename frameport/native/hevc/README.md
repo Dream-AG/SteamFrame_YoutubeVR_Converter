@@ -260,6 +260,20 @@ to three times (2 ms apart, without the already used fence) before it fails the 
 otherwise made YouTube rebuild its decoder after a stall of several seconds. Both builds (normal and experimental
 8K) carry this change.
 
+## One DMA-buf per decoder buffer (revision 19)
+
+The GPU copy from Iris's picture to the app's buffer (pictures of 4096x2048 and larger) used to export the decoder
+buffer as a new DMA-buf for every frame. Each export is a new buffer to Vulkan, so every frame imported a full
+picture's memory again, and the import cache was cleared every ~30 frames. The component now exports each capture
+buffer once and reuses that export while the decoder lives (a reallocated buffer of the same index is exported
+again), and the cache holds up to 64 buffers. The once-per-5-seconds `output` log line counts the imports, which
+should stay near zero during playback. Both builds carry this change.
+
+The same line also gives the average time per frame spent asking the decoder for a picture (`receive`), feeding it
+input (`send`) and copying or converting (`copy/convert`), and how often the component found no input or no free
+output buffer (`waits in/out`). On the Frame a 7680x4320 AV1 picture took about 2 ms to receive, 5 ms to send and
+8 ms to copy, about 15 ms of the 16.7 ms a 60 fps frame allows (2026-12-08).
+
 ## Experimental 8K (`build.py --experimental-8k`)
 
 An optional build, never FramePort's default codec: FramePort installs only
@@ -272,9 +286,19 @@ An optional build, never FramePort's default codec: FramePort installs only
   extra pictures flagged as errors for hidden frames; they are dropped, and
   more than 120 flagged pictures in a row fall back to software. After a
   fallback (or when Iris was busy at open), the next keyframe at least 5
-  seconds later reopens Iris, up to 3 times per stream. A new Iris
+  seconds later reopens Iris, up to 3 times per stream. The software
+  decoder keeps a parser after a fallback: the input's sync flag does not
+  survive ACodec, so without one no keyframe was ever seen and Iris was never
+  reopened (7680x4320 then ran at 30-40 fps in software). A new Iris
   session waits 2 seconds after the previous one closed (the kernel faulted on
   quickly repeated VP9 sessions). A failed output-buffer lock is retried 3 times.
+  AV1 on Iris gets at least 13 capture buffers (8 reference slots plus room to
+  work ahead). This was tried for 7680x4320 stutter; on its own it did not
+  fix it, and it costs about 150 MB more during 8K playback.
+- The GPU copy waits for its fence before the next picture is taken. Letting it
+  run while the decoder was fed (`overlap_copy` in `frameport_hevc.cpp`) made
+  the copy take 13-17 ms instead of about 8 ms with Iris decoding alongside,
+  and 7680x4320 stuttered throughout, so it is off (2026-12-08).
 - VP9 (software) and AV1 listed up to 8192x8192 in
   `media_codecs_frameport_8k.xml`, so apps that size their stream choice from
   MediaCodecInfo (YouTube) can offer 8K.

@@ -1,0 +1,7 @@
+# Text files that ship in codec manifests are checked byte for byte on the Frame: keep LF on every checkout
+# (Git for Windows converts to CRLF by default). frameport/ has its own .gitattributes with the same rules.
+* text=auto eol=lf
+*.so binary
+*.dex binary
+*.png binary
+*.jpg binary

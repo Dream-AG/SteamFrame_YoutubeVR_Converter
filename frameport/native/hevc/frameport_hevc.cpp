@@ -37,6 +37,7 @@ void I422ToARGBRow_Any_NEON(const uint8_t*,const uint8_t*,const uint8_t*,uint8_t
 AHardwareBuffer *ANativeWindowBuffer_getHardwareBuffer(ANativeWindowBuffer*);
 const native_handle_t *AHardwareBuffer_getNativeHandle(const AHardwareBuffer*);
 int frameport_v4l2_export_frame(const AVFrame*);
+int frameport_v4l2_frame_buffer(const AVFrame*,const void**,const void**);
 }
 #include "dma_copy.h"
 
@@ -257,7 +258,28 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
     int64_t eos_pts=0;
     int64_t iris_lost_ns=0;  // experimental 8K: when Iris failed mid-video (0: it didn't)
     int iris_returns=0;
+    // One DMA-buf export per capture buffer, kept while the decoder lives. Each
+    // VIDIOC_EXPBUF makes a new DMA-buf, so exporting per frame made the GPU
+    // import (and evict) a full picture's buffer for every frame.
+    struct Export {int fd=-1;const void *mapping=nullptr;int width=0,height=0;};
+    std::vector<Export> exports;const void *exports_context=nullptr;
+    void closeExports(){for(auto &e:exports)if(e.fd>=0)close(e.fd);exports.clear();exports_context=nullptr;}
+    int exportedFrame(){
+        const void *context=nullptr,*mapping=nullptr;
+        int index=frameport_v4l2_frame_buffer(frame,&context,&mapping);
+        if(index<0 || index>=256)return -1;
+        if(context!=exports_context){closeExports();exports_context=context;}
+        if((size_t)index>=exports.size())exports.resize(index+1);
+        Export &e=exports[index];
+        if(e.fd>=0 && (e.mapping!=mapping || e.width!=frame->width || e.height!=frame->height)){close(e.fd);e.fd=-1;}
+        if(e.fd<0){
+            e.fd=frameport_v4l2_export_frame(frame);if(e.fd<0)return -1;
+            e.mapping=mapping;e.width=frame->width;e.height=frame->height;
+        }
+        return e.fd;
+    }
     void freeCodec() {
+        closeExports();
 #ifdef FRAMEPORT_EXPERIMENTAL_8K
         if(codec && hardware_active && kind.coding==OMX_VIDEO_CodingAV1){
             avcodec_free_context(&codec);
@@ -269,8 +291,26 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
     }
     static int64_t clockNs() {timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);return ts.tv_sec*1000000000ll+ts.tv_nsec;}
     int64_t stats_start=0, stats_lock=0, stats_convert=0, stats_unlock=0;
-    unsigned stats_frames=0,stats_gpu=0;
-    bool gpuCopy(AHardwareBuffer *hardware,const AHardwareBuffer_Planes &planes) {
+    unsigned stats_frames=0,stats_gpu=0,stats_no_input=0,stats_no_output=0;
+    int64_t stats_receive=0,stats_send=0,stats_wait=0;
+    // Overlapping the GPU copy with feeding the decoder (the buffer handed back before the next
+    // picture or leaving onQueueFilled) made 8K worse on the Frame: the copy took 13-17 ms
+    // while Iris decoded alongside it instead of about 8 ms on its own, and the Japan 8K test
+    // video stuttered throughout (2026-12-08). Kept off; the code stays for later measurement.
+    static constexpr bool overlap_copy=false;
+    OMX_BUFFERHEADERTYPE *pending_header=nullptr;
+    void finishPending(){
+        if(!pending_header)return;
+        OMX_BUFFERHEADERTYPE *header=pending_header;pending_header=nullptr;
+        int64_t start=clockNs();bool ok=gpu.finish();stats_wait+=clockNs()-start;
+        if(!ok)header->nFilledLen=0;
+        notifyFillBufferDone(header);
+        av_frame_unref(frame);held=false;
+        if(!ok){gpu_allowed=false;fail(AVERROR(EIO),"GPU video transfer");}
+    }
+    struct PendingGuard{FramePortVideo *self;~PendingGuard(){self->finishPending();}};
+    size_t copy_regions_logged=0;
+    bool gpuCopy(AHardwareBuffer *hardware,const AHardwareBuffer_Planes &planes,bool wait) {
         if(planes.planes[1].pixelStride!=2 || planes.planes[2].pixelStride!=2 ||
             planes.planes[1].rowStride!=planes.planes[2].rowStride ||
             (uintptr_t)planes.planes[2].data!=(uintptr_t)planes.planes[1].data+1 ||
@@ -279,7 +319,7 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
         // CrOS gralloc includes duplicate plane fds and a metadata fd. The
         // first fd holds the linear pixels; copy() bounds-checks both planes.
         if(!handle || handle->numFds<1)return false;
-        int source=frameport_v4l2_export_frame(frame);if(source<0)return false;
+        int source=exportedFrame();if(source<0)return false;
         uint64_t src_uv=(uintptr_t)frame->data[1]-(uintptr_t)frame->data[0];
         uint64_t dst_uv=(uintptr_t)planes.planes[1].data-(uintptr_t)planes.planes[0].data;
         std::vector<VkBufferCopy> regions;
@@ -292,7 +332,13 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
             append((uint64_t)row*frame->linesize[0],(uint64_t)row*planes.planes[0].rowStride,frame->width);
         for(int row=0;row<frame->height/2;row++)
             append(src_uv+(uint64_t)row*frame->linesize[1],dst_uv+(uint64_t)row*planes.planes[1].rowStride,frame->width);
-        bool result=gpu.copy(source,handle->data[0],regions.data(),regions.size());close(source);return result;
+        if(regions.size()!=copy_regions_logged){
+            copy_regions_logged=regions.size();
+            ALOGI("GPU copy %dx%d: %zu regions (source rows %d/%d, uv at %llu; destination rows %u/%u, uv at %llu)",
+                frame->width,frame->height,regions.size(),frame->linesize[0],frame->linesize[1],(unsigned long long)src_uv,
+                planes.planes[0].rowStride,planes.planes[1].rowStride,(unsigned long long)dst_uv);
+        }
+        return gpu.copy(source,handle->data[0],regions.data(),regions.size(),wait);
     }
     void clearHistory() {
         for(size_t i=0;i<history.size();i++){AVPacket *packet=history[i];av_packet_free(&packet);}
@@ -351,6 +397,12 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
         const uint64_t max_luma=35651584;
         unsigned references=pixels<=max_luma/4?16:pixels<=max_luma/2?12:pixels<=max_luma*3/4?8:6;
         if(kind.coding==OMX_VIDEO_CodingVP9 && references<9)references=9;
+#ifdef FRAMEPORT_EXPERIMENTAL_8K
+        // AV1 also keeps 8 reference slots at any size. Six left Iris two
+        // spare buffers at 7680x4320, and its output fell below 60 fps while
+        // a picture was being copied (5760x4320 got eight and kept up).
+        if(kind.coding==OMX_VIDEO_CodingAV1 && references<9)references=9;
+#endif
         // Room for the picture being decoded, one held for output and queueing.
         return references+4<20?references+4:20;
     }
@@ -472,6 +524,7 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
         return true;
     }
     bool recoverHardware(const char *operation) {
+        finishPending();
         if(!hardware_active || history.empty() || !(history[0]->flags&AV_PKT_FLAG_KEY)){
             fail(AVERROR_INVALIDDATA,operation);return false;
         }
@@ -483,6 +536,10 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
 #endif
         int result=openCodec(kind.software,false);
         if(result<0){fail(result,"software recovery initialization");return false;}
+        // keyframes are found by the parser (ACodec drops the input's sync flag); without one
+        // the 8K build never saw a keyframe to return to Iris at
+        parser=av_parser_init(codec->codec_id);
+        if(parser)parser->flags|=PARSER_FLAG_COMPLETE_FRAMES;
         replay_next=0;replay_eos=eos_submitted;eos_submitted=false;discard_until=last_output_pts;
         return true;
     }
@@ -494,6 +551,7 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
             clockNs()-iris_lost_ns>=kIrisAv1ReturnAfterNs;
     }
     bool reopenIris(const uint8_t *first,size_t first_size) {
+        finishPending();
         iris_returns++;
         ALOGI("Iris %s: keyframe after software recovery; opening Iris again (%d of %d)",kind.mime,iris_returns,
             kIrisAv1Returns);
@@ -603,6 +661,7 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
         return true;
     }
     bool outputFrame() {
+        bool deferred=false;  // GPU copy still running: finishPending() hands the buffer back
         // Hardware errors are recovered in software. Software decoders
         // conceal damage themselves; output their picture as stock decoders do.
         if(frame->decode_error_flags && av1Hardware() && av1_flagged_run<kAv1FlaggedRunLimit) {
@@ -694,7 +753,8 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
                         close(native->nFenceFd);native->nFenceFd=-1;
                         if(waited<=0 || !(fence.revents&POLLIN)){fail(AVERROR(EIO),"native layout fence");return false;}
                     }
-                    used_gpu=gpuCopy(hardware,planes);
+                    used_gpu=gpuCopy(hardware,planes,!overlap_copy);
+                    deferred=used_gpu && overlap_copy;
                     if(!used_gpu){
                         gpu_allowed=false;
                         if(gpu.failedAfterSubmit()){fail(AVERROR(EIO),"GPU video transfer");return false;}
@@ -718,11 +778,13 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
             stats_frames++;
             if(used_gpu)stats_gpu++;
             if(after-stats_start>=5000000000ll) {
-                ALOGI("output %.1f fps, native=%d, gpu=%u/%u, lock %.2f ms, copy/convert %.2f ms, unlock %.2f ms, pts=%lld",
-                    stats_frames*1e9/(after-stats_start),native_enabled,stats_gpu,stats_frames,
+                ALOGI("output %.1f fps, native=%d, gpu=%u/%u (%u imports), receive %.2f ms, send %.2f ms, copy wait %.2f ms, waits in/out %u/%u, lock %.2f ms, copy/convert %.2f ms, unlock %.2f ms, pts=%lld",
+                    stats_frames*1e9/(after-stats_start),native_enabled,stats_gpu,stats_frames,gpu.takeImports(),
+                    stats_receive/(1e6*stats_frames),stats_send/(1e6*stats_frames),stats_wait/(1e6*stats_frames),stats_no_input,stats_no_output,
                     stats_lock/(1e6*stats_frames),stats_convert/(1e6*stats_frames),stats_unlock/(1e6*stats_frames),
                     (long long)frame->pts);
                 stats_start=after;stats_frames=stats_gpu=0;stats_lock=stats_convert=stats_unlock=0;
+                stats_receive=stats_send=stats_wait=0;stats_no_input=stats_no_output=0;
             }
         } else {
             // Byte buffers hold planar YUV; the same worker bands copy the
@@ -738,7 +800,9 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
         header->nTimeStamp=frame->pts==AV_NOPTS_VALUE?frame->best_effort_timestamp:frame->pts;
         last_output_pts=header->nTimeStamp;
         header->nFlags=OMX_BUFFERFLAG_ENDOFFRAME;
-        queue.erase(queue.begin());info->mOwnedByUs=false;notifyFillBufferDone(header);
+        queue.erase(queue.begin());info->mOwnedByUs=false;
+        if(deferred){pending_header=header;held=false;return true;}
+        notifyFillBufferDone(header);
         av_frame_unref(frame);held=false;return true;
     }
 protected:
@@ -807,10 +871,15 @@ protected:
     void onQueueFilled(OMX_U32) override {
         if(failed || mOutputPortSettingsChange!=NONE || drained)return;
         auto &inputs=getPortQueue(kInputPortIndex);auto &outputs=getPortQueue(kOutputPortIndex);
-        while(!outputs.empty()) {
+        PendingGuard pending_guard{this};
+        while(true) {
+            // while a copy runs, feeding input needs no free output buffer
+            if(outputs.empty() && !pending_header){if(codec)stats_no_output++;return;}
             if(held){if(!outputFrame())return;continue;}
-            if(codec) {
+            if(codec && !pending_header) {
+                int64_t asked=clockNs();
                 int result=avcodec_receive_frame(codec,frame);
+                stats_receive+=clockNs()-asked;
                 if(result==0){
                     int64_t pts=frame->pts==AV_NOPTS_VALUE?frame->best_effort_timestamp:frame->pts;
                     if(discard_until!=AV_NOPTS_VALUE && pts!=AV_NOPTS_VALUE && pts<=discard_until){av_frame_unref(frame);continue;}
@@ -840,7 +909,10 @@ protected:
                     replay_eos=false;eos_submitted=true;continue;
                 }
             }
-            if(inputs.empty())return;
+            if(inputs.empty()){
+                if(pending_header){finishPending();continue;}
+                if(codec)stats_no_input++;return;
+            }
             BufferInfo *info=*inputs.begin();auto *header=info->mHeader;
             if(header->nOffset>header->nAllocLen || header->nFilledLen>header->nAllocLen-header->nOffset) {
                 fail(AVERROR(EINVAL),"input buffer bounds");return;
@@ -901,11 +973,16 @@ protected:
                         continue;
                     }
 #endif
+                    int64_t sent=clockNs();
                     result=avcodec_send_packet(codec,packet);
+                    stats_send+=clockNs()-sent;
                     if(result>=0){prepend_config=false;rememberInput(packet);}
                 }
                 av_packet_free(&packet);
-                if(result==AVERROR(EAGAIN))return;
+                if(result==AVERROR(EAGAIN)){
+                    if(pending_header){finishPending();continue;}
+                    return;
+                }
                 if(result<0){
                     if(hardware_active && recoverHardware("packet submission"))continue;
                     if(!failed)fail(result,"packet submission");return;
@@ -924,6 +1001,7 @@ protected:
         }
     }
     void onPortFlushCompleted(OMX_U32 port) override {
+        finishPending();
         if(port==kInputPortIndex) {
             gpu.clearBuffers();
             // Release the held picture first (its V4L2 buffer returns to the driver).
@@ -961,6 +1039,7 @@ protected:
         }
     }
     void onReset() override {
+        finishPending();
         gpu_allowed=true;
         av_frame_unref(frame);av_parser_close(parser);parser=nullptr;gpu.clearBuffers();freeCodec();av_freep(&config);config_size=0;clearHistory();
         hardware_active=false;prefer_software=false;eos_submitted=false;replay_eos=false;tone_mapped=false;

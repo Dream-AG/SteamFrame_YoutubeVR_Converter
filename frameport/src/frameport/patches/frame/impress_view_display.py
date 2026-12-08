@@ -44,6 +44,7 @@ SCHEDULE = f"{HELPER}->schedule({VD}{VIEW}Ljava/lang/Object;)V"
 RENATIVE = f"{CLASS}->fpRenative(I)V"
 KEYS = "Lcom/frameport/impress/Keys;"
 KEYS_HANDLER = "Lcom/frameport/impress/KeysHandler;"
+CARET = "Lcom/frameport/impress/Caret;"
 DISPATCH = f"{DIAG}->dispatch({VIEW}{EVENT})V"
 GENERIC = f"{DIAG}->generic({VIEW}{EVENT})V"
 DIMS = f"{DIAG}->dims(Ljava/lang/Object;II)V"
@@ -254,7 +255,10 @@ KEEP_SMALI = f""".class public {KEEP}
 # the start of a scroll and nothing was ever clicked. Until the pointer has moved TAP_SLOPS x the touch slop from
 # where it went down, moves and the release are reported at the press point; past that the gesture is a drag and
 # passes through unchanged. Presses and releases are logged (display, position, what is under the pointer).
-TAP_SLOPS = 3
+# A release outside the panel becomes a cancel: when SteamVR's keyboard opened right after a click in a text field,
+# the ray left the panel and YouTube released the press far outside it (2026-12-08: x=-273 y=2917), which a text
+# field takes as a selection drag to the end of its text, so the cursor never stayed where the player clicked.
+TAP_SLOPS = 4
 DIAG_SMALI = f""".class public final {DIAG}
 .super Ljava/lang/Object;
 
@@ -278,6 +282,34 @@ DIAG_SMALI = f""".class public final {DIAG}
     sput-boolean v1, {DIAG}->dragging:Z
     goto :log
     :not_down
+    const/4 v1, 0x1
+    if-ne v0, v1, :inside
+    invoke-virtual {{p1}}, {EVENT}->getX()F
+    move-result v1
+    const/4 v2, 0x0
+    cmpg-float v3, v1, v2
+    if-ltz v3, :outside
+    invoke-virtual {{p0}}, {VIEW}->getWidth()I
+    move-result v2
+    int-to-float v2, v2
+    cmpg-float v3, v1, v2
+    if-gez v3, :outside
+    invoke-virtual {{p1}}, {EVENT}->getY()F
+    move-result v1
+    const/4 v2, 0x0
+    cmpg-float v3, v1, v2
+    if-ltz v3, :outside
+    invoke-virtual {{p0}}, {VIEW}->getHeight()I
+    move-result v2
+    int-to-float v2, v2
+    cmpg-float v3, v1, v2
+    if-gez v3, :outside
+    goto :inside
+    :outside
+    const/4 v1, 0x3
+    invoke-virtual {{p1, v1}}, {EVENT}->setAction(I)V
+    goto :log
+    :inside
     sget-boolean v1, {DIAG}->dragging:Z
     if-nez v1, :log
     invoke-virtual {{p1}}, {EVENT}->getX()F
@@ -622,7 +654,7 @@ KEYS_SMALI = f""".class public final {KEYS}
 # A tap released on the text field that already has focus (the player closed the keyboard and taps the field
 # again: no focus change) asks for the keyboard too. x/y are in the panel view's coordinates.
 .method public static tapped({VIEW}FF)V
-    .registers 9
+    .registers 10
     invoke-virtual {{p0}}, {VIEW}->findFocus(){VIEW}
     move-result-object v0
     if-eqz v0, :done
@@ -639,31 +671,38 @@ KEYS_SMALI = f""".class public final {KEYS}
     aget v4, v1, v3
     aget v5, v2, v3
     sub-int/2addr v4, v5
-    int-to-float v5, v4
-    cmpg-float v5, p1, v5
-    if-ltz v5, :done
-    invoke-virtual {{v0}}, {VIEW}->getWidth()I
-    move-result v5
-    add-int/2addr v4, v5
     int-to-float v4, v4
-    cmpg-float v4, p1, v4
-    if-gez v4, :done
+    sub-float v4, p1, v4
     const/4 v3, 0x1
-    aget v4, v1, v3
-    aget v5, v2, v3
-    sub-int/2addr v4, v5
-    int-to-float v5, v4
-    cmpg-float v5, p2, v5
-    if-ltz v5, :done
+    aget v5, v1, v3
+    aget v6, v2, v3
+    sub-int/2addr v5, v6
+    int-to-float v5, v5
+    sub-float v5, p2, v5
+    const/4 v6, 0x0
+    cmpg-float v1, v4, v6
+    if-ltz v1, :done
+    invoke-virtual {{v0}}, {VIEW}->getWidth()I
+    move-result v1
+    int-to-float v1, v1
+    cmpg-float v1, v4, v1
+    if-gez v1, :done
+    cmpg-float v1, v5, v6
+    if-ltz v1, :done
     invoke-virtual {{v0}}, {VIEW}->getHeight()I
-    move-result v5
-    add-int/2addr v4, v5
-    int-to-float v4, v4
-    cmpg-float v4, p2, v4
-    if-gez v4, :done
-    const-string v0, "fp_keyboard"
-    const-string v1, "open"
-    invoke-static {{v0, v1}}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+    move-result v1
+    int-to-float v1, v1
+    cmpg-float v1, v5, v1
+    if-gez v1, :done
+    const-string v1, "fp_keyboard"
+    const-string v2, "open"
+    invoke-static {{v1, v2}}, Landroid/util/Log;->i(Ljava/lang/String;Ljava/lang/String;)I
+    instance-of v1, v0, Landroid/widget/EditText;
+    if-eqz v1, :done
+    :try_start
+    invoke-static {{v0, v4, v5}}, {CARET}->place({VIEW}FF)V
+    :try_end
+    .catchall {{:try_start .. :try_end}} :done
     :done
     return-void
 .end method
@@ -1018,8 +1057,73 @@ KEYS_HANDLER_SMALI = f""".class public final {KEYS_HANDLER}
 .end method
 """
 
+# Puts the text cursor where the player clicked in a text field: the offset under the click, set at once and again
+# 0.4 s and 1.5 s later, as SteamVR's keyboard opening after the click took the cursor back to the end of the text
+# (2026-12-08: clicks released inside the field, cursor still at the end). A later run does nothing once the text
+# changed (the player typed) or the cursor is already there; a run that moves it logs where it was.
+CARET_SMALI = f""".class public final {CARET}
+.super Ljava/lang/Object;
+.implements Ljava/lang/Runnable;
+
+.field private final view:Landroid/widget/EditText;
+.field private final offset:I
+.field private final length:I
+
+.method public constructor <init>(Landroid/widget/EditText;II)V
+    .registers 4
+    invoke-direct {{p0}}, Ljava/lang/Object;-><init>()V
+    iput-object p1, p0, {CARET}->view:Landroid/widget/EditText;
+    iput p2, p0, {CARET}->offset:I
+    iput p3, p0, {CARET}->length:I
+    return-void
+.end method
+
+.method public static place({VIEW}FF)V
+    .registers 8
+    check-cast p0, Landroid/widget/EditText;
+    invoke-virtual {{p0, p1, p2}}, Landroid/widget/TextView;->getOffsetForPosition(FF)I
+    move-result v0
+    if-ltz v0, :done
+    invoke-virtual {{p0}}, Landroid/widget/TextView;->length()I
+    move-result v1
+    if-gt v0, v1, :done
+    new-instance v2, {CARET}
+    invoke-direct {{v2, p0, v0, v1}}, {CARET}-><init>(Landroid/widget/EditText;II)V
+    invoke-virtual {{v2}}, {CARET}->run()V
+    const-wide/16 v3, 0x190
+    invoke-virtual {{p0, v2, v3, v4}}, {VIEW}->postDelayed(Ljava/lang/Runnable;J)Z
+    const-wide/16 v3, 0x5dc
+    invoke-virtual {{p0, v2, v3, v4}}, {VIEW}->postDelayed(Ljava/lang/Runnable;J)Z
+    :done
+    return-void
+.end method
+
+.method public run()V
+    .registers 6
+    :try_start
+    iget-object v0, p0, {CARET}->view:Landroid/widget/EditText;
+    invoke-virtual {{v0}}, Landroid/widget/TextView;->length()I
+    move-result v1
+    iget v2, p0, {CARET}->length:I
+    if-ne v1, v2, :done
+    invoke-virtual {{v0}}, Landroid/widget/TextView;->getSelectionStart()I
+    move-result v1
+    iget v2, p0, {CARET}->offset:I
+    if-eq v1, v2, :done
+    invoke-virtual {{v0, v2}}, Landroid/widget/EditText;->setSelection(I)V
+    new-instance v3, {SB}
+    invoke-direct {{v3}}, {SB}-><init>()V
+{_text("v3", "v4", "text cursor put at ")}{_append("v3", "v2", "I")}{_text("v3", "v4", " where the player clicked (was ")}{_append("v3", "v1", "I")}{_text("v3", "v4", ")")}    invoke-virtual {{v3}}, {SB}->toString()Ljava/lang/String;
+    move-result-object v3
+{_log("v4", "v3")}    :try_end
+    .catchall {{:try_start .. :try_end}} :done
+    :done
+    return-void
+.end method
+"""
 HELPERS = {"SizeFix.smali": SIZE_FIX_SMALI, "KeepPresentation.smali": KEEP_SMALI, "Diag.smali": DIAG_SMALI,
-           "Keys.smali": KEYS_SMALI, "KeysHandler.smali": KEYS_HANDLER_SMALI}
+           "Keys.smali": KEYS_SMALI, "KeysHandler.smali": KEYS_HANDLER_SMALI,
+           "Caret.smali": CARET_SMALI}
 
 _CALL = re.compile(
     r"[ \t]*invoke-virtual/range \{v\d+ \.\. v\d+\}, " + re.escape(CREATE) + r"\n"

@@ -110,6 +110,8 @@ def test_helpers_reference_their_classes():
     assert f".class public final {ivd.HELPER}" in ivd.SIZE_FIX_SMALI
     assert f".super {P}" in ivd.KEEP_SMALI and "cancel()V" in ivd.KEEP_SMALI
     assert "->dispatchTouchEvent(" in ivd.DIAG_SMALI and "setLocation(FF)V" in ivd.DIAG_SMALI
+    # a release outside the panel (the ray left it when SteamVR's keyboard opened) is a cancel
+    assert "->setAction(I)V" in ivd.DIAG_SMALI and ":outside" in ivd.DIAG_SMALI
 
 
 def test_typing_bridge():
@@ -122,6 +124,9 @@ def test_typing_bridge():
     assert all(f"{c:#x} -> :typing" in k for c in ivd.KEY_CODES)
     assert "->original:Ljava/lang/Object;" in ivd.KEYS_HANDLER_SMALI
     assert {"Keys.smali", "KeysHandler.smali"} <= set(ivd.HELPERS)
+    # a click in a text field puts the cursor there, again after SteamVR's keyboard opens
+    assert "Caret.smali" in ivd.HELPERS and "getOffsetForPosition(FF)I" in ivd.CARET_SMALI
+    assert "postDelayed(Ljava/lang/Runnable;J)Z" in ivd.CARET_SMALI and "->place(" in ivd.KEYS_SMALI
     assert ivd.patch_smali(_smali(".field private final context:Landroid/content/Context;\n")) is None
 
 

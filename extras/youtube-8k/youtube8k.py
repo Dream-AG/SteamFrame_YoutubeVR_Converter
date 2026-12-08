@@ -1,10 +1,10 @@
 """Turn YouTube VR's optional 8K mode on or off on your Steam Frame.
 
-    youtube8k.py on        everything at once: the two 8K patches, a YouTube update, the 8K video codec
+    youtube8k.py on        everything at once: the 8K patch, a YouTube update, the 8K video codec
     youtube8k.py off       back to the normal setup (normal codec, patches off, YouTube updated)
     youtube8k.py status    which video codec the Frame has
 
-    youtube8k.py codec-on   only the 8K video codec (the patches already on)
+    youtube8k.py codec-on   only the 8K video codec (the patch already on)
     youtube8k.py codec-off  only FramePort's normal video codec
 
 Run it from this folder with FramePort's Python environment:
@@ -34,7 +34,8 @@ HERE = Path(__file__).resolve().parent
 CODEC_LINK = ".local/share/frameport/video-codec/current"
 YOUTUBE = "com.google.android.apps.youtube.vr.oculus"
 MEDIA_CHECK = f"Applications/quest-frame/{YOUTUBE}/lepton-data/internal/{YOUTUBE}/files/media/shared/media.pb"
-PATCHES_8K = ("device.build_identity", "frame.youtube_8k_list")
+PATCHES_8K = ("frame.youtube_8k_list",)
+OLD_PATCHES = ("device.build_identity",)  # turned on by earlier versions; 8K doesn't need it
 
 
 def bundle(directory: Path) -> tuple[str, str]:
@@ -95,7 +96,8 @@ def main() -> None:
         close_youtube(frame)
     if command in ("on", "off"):
         flag = "--enable" if command == "on" else "--disable"
-        frameport("recipe", YOUTUBE, *[arg for patch in PATCHES_8K for arg in (flag, patch)])
+        patches = PATCHES_8K + OLD_PATCHES if command == "off" else PATCHES_8K
+        frameport("recipe", YOUTUBE, *[arg for patch in patches for arg in (flag, patch)])
         frameport("install", YOUTUBE)
         close_youtube(frame)  # the install may have started it
     if command != "status":

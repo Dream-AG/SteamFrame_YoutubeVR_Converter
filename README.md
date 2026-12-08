@@ -71,7 +71,7 @@ Experimental and off by default. With YouTube VR installed as above, open a term
 uv run --project ../../frameport python youtube8k.py on
 ```
 
-It updates YouTube on the Frame with the two 8K patches and installs the 8K video codec (about 10 minutes the first
+It updates YouTube on the Frame with the 8K patch and installs the 8K video codec (about 10 minutes the first
 time). To go back to the normal setup:
 
 ```

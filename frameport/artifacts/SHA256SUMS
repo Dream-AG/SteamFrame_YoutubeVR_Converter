@@ -25,8 +25,8 @@ df5200334da33d91c2a5c47ec31657c51704a62c352f74c914076af605fe17d2  ./arm64-v8a/li
 b1f7d794405726e7c52eb1aedb631d804f9e4444b4f3a67ba82ba941ca5dff91  ./dex/horizon-platform-stub.dex
 1871eae093432d277da4bc751bf5f3269dfcf11f9168260b0c3caadb0dedb19d  ./dex/oculusos-stubs.dex
 b634ab5640e258563c536e658cad87080553df6f34f62269a21d554844e58bfe  ./hevc/COPYING.FFmpeg
-0312acba1595a5e7e97c0c7997745949d02f4abb5c5fba1c869131a9e404cd9e  ./hevc/libstagefrighthw.so
-bba8faa60e084438d63fb1e413e5458f1c83cd1ad422580928eecc5eedf2a908  ./hevc/manifest.json
+76f77af3cdab1ed75a3585c5bf89f1048eadca984cf9edf8e7c11490f5132f7c  ./hevc/libstagefrighthw.so
+8fc27f382183621bff6d4e098080e5745f9e1ac8976a39da6dd2c9db6f32dbb8  ./hevc/manifest.json
 46c3dcad2c43cc30bea3b3680b362ed84a99c15d60714bbbbb422c80ecf90405  ./hevc/media_codecs_frameport.xml
 529ea35d5d82474afe9e09ad1216d269317f56dd24a05fb100fced52b7b4dbca  ./hevc/podman.py.txt
 6cda3076a8c09b31bb1f90da614ea89e7ee194589626eeac613e522849604e47  ./licenses/LuaJIT.txt

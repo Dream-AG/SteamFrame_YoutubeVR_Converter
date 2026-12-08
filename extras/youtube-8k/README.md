@@ -16,7 +16,7 @@ Open a terminal in this folder (`extras/youtube-8k`) and run:
 uv run --project ../../frameport python youtube8k.py on
 ```
 
-That one command closes YouTube on the Frame, turns on the two 8K patches, updates YouTube on the Frame (this takes
+That one command closes YouTube on the Frame, turns on the 8K patch, updates YouTube on the Frame (this takes
 about 10 minutes the first time) and installs the 8K video codec. When it prints "8K is on", start YouTube VR on the
 Frame. 8K videos now list 4320p in the quality menu.
 
@@ -26,7 +26,7 @@ Frame. 8K videos now list 4320p in the quality menu.
 uv run --project ../../frameport python youtube8k.py off
 ```
 
-This puts back FramePort's normal video codec, turns the two patches off and updates YouTube again.
+This puts back FramePort's normal video codec, turns the patch off and updates YouTube again.
 
 ## Check which codec the Frame has
 
@@ -36,15 +36,15 @@ uv run --project ../../frameport python youtube8k.py status
 
 ## What it changes
 
-1. **Two extra patches** in YouTube's recipe (also listed on YouTube VR's page in FramePort, under "Customize").
-   YouTube's servers only offer 8K when both are on:
-   - `device.build_identity`, model Quest 3: YouTube's Java code sees a Quest 3 instead of Lepton.
-   - `frame.youtube_8k_list`: YouTube offers its 144p-4320p list and reports Android 12 (SDK 32) to its servers.
+1. **One extra patch** in YouTube's recipe (also listed on YouTube VR's page in FramePort, under "Customize"):
+   `frame.youtube_8k_list`. YouTube offers its 144p-4320p list and reports Android 12 (SDK 32) to its servers.
+   The headset identity is not needed: 8K was offered with YouTube reporting an unknown headset model.
+   (`off` also turns off `device.build_identity`, which earlier versions of this script turned on.)
 2. **The 8K video codec** in `codec/`: FramePort's video codec built with `--experimental-8k`.
 3. **YouTube's saved codec check** (`files/media/shared/media.pb` in YouTube's data on the Frame) is moved aside, so
    YouTube checks the codecs again at its next start.
 
-The other commands, for when the patches are already on or off: `codec-on` installs only the 8K codec, `codec-off`
+The other commands, for when the patch is already on or off: `codec-on` installs only the 8K codec, `codec-off`
 only the normal one.
 
 ## What the 8K codec does differently
@@ -64,7 +64,7 @@ Details: `frameport/native/hevc/README.md`, section "Experimental 8K".
   flat panel to immersive view with VP9 playing. VP9 never uses Iris in either codec, this setup never makes that
   switch, and the 8K codec waits 2 seconds between Iris sessions. But AV1 on Iris has only been tested on one Frame
   so far. If your Frame restarts on its own, turn 8K off and open an issue.
-- 8K depends on telling YouTube that the device is a Quest 3 on Android 12. Google can change or stop this at any
+- 8K depends on telling YouTube that the device runs Android 12. Google can change or stop this at any
   time.
 - 8K streams need a fast connection. When YouTube keeps stopping to buffer, pick 2160p or try the video again later.
 - Not checked: AV1 videos with film grain.
