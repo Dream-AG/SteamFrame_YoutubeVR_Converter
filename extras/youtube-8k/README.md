@@ -1,67 +1,72 @@
 # Optional: YouTube VR in 8K
 
-Off by default. The normal setup plays YouTube up to 4K60 (VP9, decoded in software). This optional setup plays up
-to 8K60: AV1 above 4K is decoded on the Frame's hardware decoder (Iris).
+Off by default. The normal setup plays YouTube up to 4K60 (VP9, decoded in software). This optional setup adds 8K60:
+YouTube then offers 4320p on videos that have it, as AV1, decoded on the Frame's hardware video decoder (Iris).
 
-Read "Risks" below before turning it on.
-
-## The three parts
-
-1. **The 8K video codec** in `codec/`: FramePort's video codec built with `--experimental-8k`.
-2. **Two extra patches** in YouTube's recipe. YouTube's servers only offer 8K when both are on:
-   - `device.build_identity` with model `quest3`: YouTube's Java code sees a Quest 3 instead of Lepton.
-   - `frame.youtube_8k_list`: YouTube offers its 144p-4320p list and reports Android 12 (SDK 32) to its servers.
-3. **Clearing YouTube's saved codec check** (`files/media/shared/media.pb`), so YouTube checks the codecs again.
-   `codec8k.py` does this.
+It is experimental. Read "Risks" below before you turn it on.
 
 ## Turn it on
 
-Install YouTube VR the normal way first (see the main README). Close YouTube on the Frame. Then, from this folder:
+You need the normal setup first: YouTube VR installed on your Frame with FramePort (see the
+[main README](../../README.md)), and the Frame on and connected.
+
+Open a terminal in this folder (`extras/youtube-8k`) and run:
 
 ```
-uv run --project ../../frameport frameport recipe com.google.android.apps.youtube.vr.oculus --enable device.build_identity --enable frame.youtube_8k_list
-uv run --project ../../frameport frameport install com.google.android.apps.youtube.vr.oculus
-uv run --project ../../frameport python codec8k.py install
+uv run --project ../../frameport python youtube8k.py on
 ```
 
-In the FramePort window you can do the first two steps instead: YouTube VR's page, "Customize", turn on
-"Report a Quest headset as the Android device" (Quest 3 is its default) and "YouTube VR: offer the 8K quality
-list", then "Update on Frame".
-
-Check which codec the Frame has:
-
-```
-uv run --project ../../frameport python codec8k.py status
-```
+That one command closes YouTube on the Frame, turns on the two 8K patches, updates YouTube on the Frame (this takes
+about 10 minutes the first time) and installs the 8K video codec. When it prints "8K is on", start YouTube VR on the
+Frame. 8K videos now list 4320p in the quality menu.
 
 ## Turn it off
 
 ```
-uv run --project ../../frameport python codec8k.py restore
-uv run --project ../../frameport frameport recipe com.google.android.apps.youtube.vr.oculus --reset
-uv run --project ../../frameport frameport install com.google.android.apps.youtube.vr.oculus
+uv run --project ../../frameport python youtube8k.py off
 ```
 
-Both codecs carry the same revision, so FramePort keeps whichever one is installed until you run `restore`.
+This puts back FramePort's normal video codec, turns the two patches off and updates YouTube again.
 
-## What the codec does differently
+## Check which codec the Frame has
+
+```
+uv run --project ../../frameport python youtube8k.py status
+```
+
+## What it changes
+
+1. **Two extra patches** in YouTube's recipe (also listed on YouTube VR's page in FramePort, under "Customize").
+   YouTube's servers only offer 8K when both are on:
+   - `device.build_identity`, model Quest 3: YouTube's Java code sees a Quest 3 instead of Lepton.
+   - `frame.youtube_8k_list`: YouTube offers its 144p-4320p list and reports Android 12 (SDK 32) to its servers.
+2. **The 8K video codec** in `codec/`: FramePort's video codec built with `--experimental-8k`.
+3. **YouTube's saved codec check** (`files/media/shared/media.pb` in YouTube's data on the Frame) is moved aside, so
+   YouTube checks the codecs again at its next start.
+
+The other commands, for when the patches are already on or off: `codec-on` installs only the 8K codec, `codec-off`
+only the normal one.
+
+## What the 8K codec does differently
 
 | | Normal codec | 8K codec |
 |---|---|---|
 | VP9 (YouTube up to 4K) | software, up to 4096x2304 | software, listed up to 8192x8192 |
 | AV1 up to 4K | not offered | software (dav1d 1.5.1) |
-| AV1 above 4K | not offered | Iris hardware (FFmpeg `av1_v4l2m2m`) |
+| AV1 above 4K | not offered | Iris hardware (FFmpeg `av1_v4l2m2m`), software if Iris refuses |
 | Software decoding threads | 4 | one per CPU core |
 
-Details are in `frameport/native/hevc/README.md` ("Experimental 8K").
+Details: `frameport/native/hevc/README.md`, section "Experimental 8K".
 
 ## Risks
 
-- Iris is the hardware decoder that was active both times the Frame's kernel faulted while YouTube switched from its
-  flat panel to immersive view with VP9 playing. VP9 never uses Iris in either build, and the 8K codec waits 2 seconds
-  between Iris sessions, but AV1 on Iris has only been used on a small number of devices.
-- 8K depends on telling YouTube that the device is a Quest 3 on Android 12. Google can change or block this at any
+- Iris is the hardware decoder that was active both times a Frame's kernel faulted while YouTube switched from its
+  flat panel to immersive view with VP9 playing. VP9 never uses Iris in either codec, this setup never makes that
+  switch, and the 8K codec waits 2 seconds between Iris sessions. But AV1 on Iris has only been tested on one Frame
+  so far. If your Frame restarts on its own, turn 8K off and open an issue.
+- 8K depends on telling YouTube that the device is a Quest 3 on Android 12. Google can change or stop this at any
   time.
+- 8K streams need a fast connection. When YouTube keeps stopping to buffer, pick 2160p or try the video again later.
 - Not checked: AV1 videos with film grain.
 
 ## Rebuild the codec
@@ -73,7 +78,8 @@ python3 native/hevc/build.py --ndk <android-ndk-r27c> --lepton-root <lepton root
 ```
 
 The output goes to `frameport/artifacts/hevc-8k-experimental`. Copy its files to `codec/` here (`podman.py` as
-`podman.py.txt`).
+`podman.py.txt`). Build the normal codec (without `--experimental-8k`) from the same source, so both carry the same
+revision.
 
 ## Licenses
 

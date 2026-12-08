@@ -1,8 +1,8 @@
 {
-  "revision": 17,
+  "revision": 18,
   "runtime_sha256": "456e912c75cd389abcf6a63bc80e2a53bdc334371d00b200c93680388ae955e2",
   "files": {
-    "libstagefrighthw.so": "8434631130ad6b175584cc67afe372e8072b3372db00a9c93d287c97cf9623ff",
+    "libstagefrighthw.so": "0312acba1595a5e7e97c0c7997745949d02f4abb5c5fba1c869131a9e404cd9e",
     "podman.py": "529ea35d5d82474afe9e09ad1216d269317f56dd24a05fb100fced52b7b4dbca",
     "media_codecs_frameport.xml": "46c3dcad2c43cc30bea3b3680b362ed84a99c15d60714bbbbb422c80ecf90405",
     "COPYING.FFmpeg": "b634ab5640e258563c536e658cad87080553df6f34f62269a21d554844e58bfe"

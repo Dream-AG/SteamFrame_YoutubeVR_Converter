@@ -52,7 +52,7 @@ try:
 except ImportError:  # Windows: pc_revive loads this file for its VDF code only (GitHub #131)
     fcntl = None
 
-AGENT_VERSION = 137
+AGENT_VERSION = 138
 HOME = os.path.expanduser("~")
 STEAM = os.path.join(HOME, ".local/share/Steam")
 ANCHORS = os.path.join(HOME, "Applications/quest-frame")
@@ -10496,8 +10496,9 @@ LOGCAT_EOF = "logcat: Unexpected EOF"
 LOGCAT_FAILURES = (LOGCAT_EOF, "logcat: Logcat read failure")
 LOGCAT_ROW = re.compile(r"\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} +\d+ +\d+ [VDIWEF] ")  # a logcat -v threadtime line
 LEPTON_ROW = re.compile(r"\x1b\[[0-9;]*m\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} ")  # Lepton's mirror colours its lines
-LOGCAT_SILENCE = 20.0  # seconds without a logcat line after "Waiting for app" = the mirror isn't working (a running
-# game's container logs all the time: FrameBridge alone every 5 s)
+LOGCAT_SILENCE = 8.0  # seconds without a logcat line after "Waiting for app" = the mirror isn't working (a running
+# game's container logs all the time: FrameBridge alone every 5 s). 20 s held back YouTube VR's first keyboard
+# request (read from launch.log) until 20 s after start; a false start only adds a reader that Lepton's lines stop.
 LOGCAT_BUFFER = "16M"  # the container's log buffer: a chatty game overwrote its own first minutes in the default one
 
 

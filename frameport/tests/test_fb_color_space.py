@@ -118,11 +118,11 @@ def test_extension_enumeration_host(tmp_path):
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-static int native_color, native_surface, fail;
+static int native_color, native_surface, native_thread, fail;
 static XrResult runtime_enum(const char *layer, uint32_t cap, uint32_t *count, XrExtensionProperties *out) {
     if (layer) return XR_ERROR_API_LAYER_NOT_PRESENT;
     if (fail) return XR_ERROR_RUNTIME_FAILURE;
-    *count = native_color + native_surface;
+    *count = native_color + native_surface + native_thread;
     if (cap && native_color) {
         strcpy(out[0].extensionName, XR_FB_COLOR_SPACE_EXTENSION_NAME);
         out[0].extensionVersion = 42;
@@ -131,6 +131,11 @@ static XrResult runtime_enum(const char *layer, uint32_t cap, uint32_t *count, X
         unsigned index = native_color;
         strcpy(out[index].extensionName, "XR_KHR_android_surface_swapchain");
         out[index].extensionVersion = 77;
+    }
+    if (cap && native_thread) {
+        unsigned index = native_color + native_surface;
+        strcpy(out[index].extensionName, "XR_KHR_android_thread_settings");
+        out[index].extensionVersion = 9;
     }
     return XR_SUCCESS;
 }
@@ -149,25 +154,30 @@ static int fb_is_foveation_extension(const char *name) { (void)name; return 0; }
 """ + hook + r"""
 int main(void) {
     uint32_t count;
-    XrExtensionProperties out[3] = {{XR_TYPE_EXTENSION_PROPERTIES}, {XR_TYPE_EXTENSION_PROPERTIES},
-                                    {XR_TYPE_EXTENSION_PROPERTIES}};
-    assert(xrEnumerateInstanceExtensionProperties(0, 0, &count, 0) == XR_SUCCESS && count == 2);
-    assert(xrEnumerateInstanceExtensionProperties(0, 2, &count, out) == XR_SUCCESS && count == 2);
+    XrExtensionProperties out[4] = {{XR_TYPE_EXTENSION_PROPERTIES}, {XR_TYPE_EXTENSION_PROPERTIES},
+                                    {XR_TYPE_EXTENSION_PROPERTIES}, {XR_TYPE_EXTENSION_PROPERTIES}};
+    // FrameBridge always adds XR_KHR_android_thread_settings when the runtime lacks it (before the surface entry)
+    assert(xrEnumerateInstanceExtensionProperties(0, 0, &count, 0) == XR_SUCCESS && count == 3);
+    assert(xrEnumerateInstanceExtensionProperties(0, 3, &count, out) == XR_SUCCESS && count == 3);
     assert(!strcmp(out[0].extensionName, XR_FB_COLOR_SPACE_EXTENSION_NAME) && out[0].extensionVersion == 3);
-    assert(!strcmp(out[1].extensionName, "XR_KHR_android_surface_swapchain"));
-    assert(out[1].extensionVersion == 4);
+    assert(!strcmp(out[1].extensionName, "XR_KHR_android_thread_settings") && out[1].extensionVersion == 6);
+    assert(!strcmp(out[2].extensionName, "XR_KHR_android_surface_swapchain"));
+    assert(out[2].extensionVersion == 4);
     assert(xrEnumerateInstanceExtensionProperties(0, 1, &count, 0) == XR_ERROR_VALIDATION_FAILURE);
     assert(xrEnumerateInstanceExtensionProperties(0, 0, 0, 0) == XR_ERROR_VALIDATION_FAILURE);
     assert(xrEnumerateInstanceExtensionProperties("layer", 0, &count, 0) == XR_ERROR_API_LAYER_NOT_PRESENT);
     passthrough_emul = 1;
-    assert(xrEnumerateInstanceExtensionProperties(0, 2, &count, out) == XR_ERROR_SIZE_INSUFFICIENT && count == 3);
+    assert(xrEnumerateInstanceExtensionProperties(0, 3, &count, out) == XR_ERROR_SIZE_INSUFFICIENT && count == 4);
     passthrough_emul = 0;
     native_color = 1;
-    assert(xrEnumerateInstanceExtensionProperties(0, 2, &count, out) == XR_SUCCESS && count == 2);
+    assert(xrEnumerateInstanceExtensionProperties(0, 3, &count, out) == XR_SUCCESS && count == 3);
     assert(out[0].extensionVersion == 42);
     native_surface = 1;
-    assert(xrEnumerateInstanceExtensionProperties(0, 2, &count, out) == XR_SUCCESS && count == 2);
+    assert(xrEnumerateInstanceExtensionProperties(0, 3, &count, out) == XR_SUCCESS && count == 3);
     assert(out[1].extensionVersion == 77);  // real runtime extension is preserved, not duplicated
+    native_thread = 1;
+    assert(xrEnumerateInstanceExtensionProperties(0, 3, &count, out) == XR_SUCCESS && count == 3);
+    assert(!strcmp(out[2].extensionName, "XR_KHR_android_thread_settings") && out[2].extensionVersion == 9);
     fail = 1;
     assert(xrEnumerateInstanceExtensionProperties(0, 0, &count, 0) == XR_ERROR_RUNTIME_FAILURE);
     return 0;

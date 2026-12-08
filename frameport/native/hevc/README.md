@@ -253,6 +253,13 @@ component keeps H.264 until that file is removed. Measured on the Frame (YouTube
 
 H.264 and HEVC keep Iris.
 
+## Output lock retry (revision 18)
+
+When the component writes a picture into the app's GPU buffer and the CPU lock of that buffer fails, it retries up
+to three times (2 ms apart, without the already used fence) before it fails the session. A single failed lock
+otherwise made YouTube rebuild its decoder after a stall of several seconds. Both builds (normal and experimental
+8K) carry this change.
+
 ## Experimental 8K (`build.py --experimental-8k`)
 
 An optional build, never FramePort's default codec: FramePort installs only
@@ -263,7 +270,9 @@ An optional build, never FramePort's default codec: FramePort installs only
   `build.py`, built static with Meson). Above 4K it is decoded on Iris through
   FFmpeg's `av1_v4l2m2m`, which takes the OBU stream as it is. Iris returns
   extra pictures flagged as errors for hidden frames; they are dropped, and
-  more than 120 flagged pictures in a row fall back to software. A new Iris
+  more than 120 flagged pictures in a row fall back to software. After a
+  fallback (or when Iris was busy at open), the next keyframe at least 5
+  seconds later reopens Iris, up to 3 times per stream. A new Iris
   session waits 2 seconds after the previous one closed (the kernel faulted on
   quickly repeated VP9 sessions). A failed output-buffer lock is retried 3 times.
 - VP9 (software) and AV1 listed up to 8192x8192 in

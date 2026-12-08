@@ -16,11 +16,10 @@ your PC and installs it on your Frame.
 - Video up to 4K60 (VP9, decoded in software).
 - "Go to panel mode" keeps you in immersive view (on a Quest it hands the video to Meta's home screen, which the
   Frame doesn't have).
+- The Mixed Reality environment shows the Frame's passthrough camera view around YouTube's panels.
 
-Not available: the Mixed Reality environment (YouTube never asks the headset for passthrough) and the Environment
-button.
-
-Optional, off by default: 8K60 with AV1 on the Frame's hardware decoder. See [extras/youtube-8k](extras/youtube-8k).
+Optional, off by default: 8K60 (AV1 on the Frame's hardware decoder). One command turns it on or off, see
+[Optional: 8K](#optional-8k).
 
 ## What you need
 
@@ -63,6 +62,32 @@ uv run frameport install com.google.android.apps.youtube.vr.oculus
 
 To update YouTube later, use **Update with a newer APK…** in the game's menu (or `frameport new-version`).
 
+## Optional: 8K
+
+Experimental and off by default. With YouTube VR installed as above, open a terminal in the repository's
+`extras/youtube-8k` folder and run:
+
+```
+uv run --project ../../frameport python youtube8k.py on
+```
+
+It updates YouTube on the Frame with the two 8K patches and installs the 8K video codec (about 10 minutes the first
+time). To go back to the normal setup:
+
+```
+uv run --project ../../frameport python youtube8k.py off
+```
+
+Read [extras/youtube-8k/README.md](extras/youtube-8k/README.md) first: it lists what changes and the risks.
+
+## If something goes wrong
+
+- **YouTube shows an empty home page or asks you to sign in again** after an update: sign in again in YouTube. The
+  Frame sometimes clears app keys when an app is replaced.
+- **A video keeps stopping to buffer:** that is YouTube waiting for data. Pick a lower quality or try again later.
+- **YouTube doesn't start, or your Frame restarts on its own:** on YouTube VR's page in FramePort, click
+  **Troubleshoot** and open an issue with the diagnostics it collects.
+
 ## How it works
 
 FramePort's catalog entry for YouTube VR
@@ -82,6 +107,10 @@ turns on these patches in addition to FramePort's defaults:
 | `device.hybrid_app`, `device.headset_model` | Lets YouTube's mixed 2D/VR start work in Lepton. |
 
 Every patch is described in [frameport/docs/PATCHES.md](frameport/docs/PATCHES.md).
+
+FrameBridge, FramePort's OpenXR adapter in every converted app, also supplies two things YouTube needs that the
+Frame's runtime doesn't offer: Meta's passthrough extension (for the Mixed Reality environment) and the Android
+thread-settings extension (YouTube won't start without it).
 
 ## Safety
 

@@ -105,6 +105,10 @@ static constexpr uint64_t kSmallVideoPixels=640ull*480;
 // every video and view change.
 static constexpr uint64_t kIrisAv1MinPixels=3840ull*2160;
 static constexpr int64_t kIrisAv1ReopenGapNs=2000000000ll;
+// After Iris fails mid-video the session continues in dav1d (an 8K panorama there runs below 60 fps at full CPU).
+// It returns to Iris at a keyframe once this long has passed, at most kIrisAv1Returns times per session.
+static constexpr int64_t kIrisAv1ReturnAfterNs=5000000000ll;
+static constexpr int kIrisAv1Returns=3;
 static int64_t iris_av1_closed_ns=0;
 static pthread_mutex_t iris_av1_mutex=PTHREAD_MUTEX_INITIALIZER;
 #endif
@@ -251,6 +255,8 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
     static constexpr OMX_INDEXTYPE metadata_index=(OMX_INDEXTYPE)0x7f010002;
     static constexpr OMX_INDEXTYPE usage_index=(OMX_INDEXTYPE)0x7f010003;
     int64_t eos_pts=0;
+    int64_t iris_lost_ns=0;  // experimental 8K: when Iris failed mid-video (0: it didn't)
+    int iris_returns=0;
     void freeCodec() {
 #ifdef FRAMEPORT_EXPERIMENTAL_8K
         if(codec && hardware_active && kind.coding==OMX_VIDEO_CodingAV1){
@@ -450,7 +456,12 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
             // opens Iris). Native MediaCodec clients do not all retry a stock
             // component, so retain playback within this selected component.
             if(prefer_software)ALOGI("%s: continuing in software for this session",kind.mime);
-            else ALOGW("Iris %s initialization failed (%d); using software decoding",kind.mime,result);
+            else{
+                ALOGW("Iris %s initialization failed (%d); using software decoding",kind.mime,result);
+#ifdef FRAMEPORT_EXPERIMENTAL_8K
+                if(kind.coding==OMX_VIDEO_CodingAV1)iris_lost_ns=clockNs();  // busy: try again at a later keyframe
+#endif
+            }
             gpu.clearBuffers();freeCodec();
             result=openCodec(kind.software,false);
             if(result<0){gpu.clearBuffers();freeCodec();fail(result,"software fallback initialization");return false;}
@@ -467,11 +478,32 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
         ALOGW("Iris %s failed during %s; replaying %zu compressed packets in software, last pts=%lld",kind.mime,operation,history.size(),(long long)last_output_pts);
         av_frame_unref(frame);held=false;av_parser_close(parser);parser=nullptr;gpu.clearBuffers();freeCodec();
         hardware_active=false;prefer_software=true;
+#ifdef FRAMEPORT_EXPERIMENTAL_8K
+        if(kind.coding==OMX_VIDEO_CodingAV1)iris_lost_ns=clockNs();
+#endif
         int result=openCodec(kind.software,false);
         if(result<0){fail(result,"software recovery initialization");return false;}
         replay_next=0;replay_eos=eos_submitted;eos_submitted=false;discard_until=last_output_pts;
         return true;
     }
+#ifdef FRAMEPORT_EXPERIMENTAL_8K
+    // A keyframe after Iris failed mid-video: leave dav1d and open Iris again for the rest of the video.
+    bool returnToIris(const AVPacket *packet) const {
+        return kind.coding==OMX_VIDEO_CodingAV1 && iris_lost_ns && !hardware_active && replay_next<0 &&
+            !eos_submitted && (packet->flags&AV_PKT_FLAG_KEY) && iris_returns<kIrisAv1Returns &&
+            clockNs()-iris_lost_ns>=kIrisAv1ReturnAfterNs;
+    }
+    bool reopenIris(const uint8_t *first,size_t first_size) {
+        iris_returns++;
+        ALOGI("Iris %s: keyframe after software recovery; opening Iris again (%d of %d)",kind.mime,iris_returns,
+            kIrisAv1Returns);
+        av_frame_unref(frame);held=false;av_parser_close(parser);parser=nullptr;gpu.clearBuffers();freeCodec();
+        clearHistory();prefer_software=false;hardware_active=false;discard_until=last_output_pts;
+        if(!openDecoder(first,first_size))return false;
+        iris_lost_ns=hardware_active?0:clockNs();  // still software: try again at a later keyframe
+        return true;
+    }
+#endif
     void consumeInput(BufferInfo *info) {
         OMX_BUFFERHEADERTYPE *header=info->mHeader;
         getPortQueue(kInputPortIndex).erase(getPortQueue(kInputPortIndex).begin());
@@ -632,7 +664,7 @@ class FramePortVideo final : public SoftVideoDecoderOMXComponent {
                     native->nFenceFd,nullptr,&planes);
                 if(native->nFenceFd>=0)close(native->nFenceFd);
                 native->nFenceFd=-1;
-                // A lock can fail once (8K AV1 on Iris, 2026-12-07: "I/O error", YouTube then
+                // A lock can fail once (seen with 8K AV1 on Iris: "I/O error", YouTube then
                 // rebuilt its decoder after a multi-second stall): the buffer's fence was
                 // consumed above, so retry without it before failing the session.
                 for(int retry=0;result && retry<3;retry++){
@@ -861,6 +893,14 @@ protected:
                             packet->pts,packet->dts,AV_NOPTS_VALUE);
                         if(parser->key_frame==1)packet->flags|=AV_PKT_FLAG_KEY;
                     }
+#ifdef FRAMEPORT_EXPERIMENTAL_8K
+                    if(returnToIris(packet)){
+                        // the same input is submitted again, formatted for Iris, on the next pass
+                        av_packet_free(&packet);
+                        if(!reopenIris(header->pBuffer+header->nOffset,header->nFilledLen))return;
+                        continue;
+                    }
+#endif
                     result=avcodec_send_packet(codec,packet);
                     if(result>=0){prepend_config=false;rememberInput(packet);}
                 }
@@ -924,7 +964,7 @@ protected:
         gpu_allowed=true;
         av_frame_unref(frame);av_parser_close(parser);parser=nullptr;gpu.clearBuffers();freeCodec();av_freep(&config);config_size=0;clearHistory();
         hardware_active=false;prefer_software=false;eos_submitted=false;replay_eos=false;tone_mapped=false;
-        last_output_pts=discard_until=AV_NOPTS_VALUE;
+        last_output_pts=discard_until=AV_NOPTS_VALUE;iris_lost_ns=0;iris_returns=0;
         held=false;drained=false;failed=false;replace_config=false;
         SoftVideoDecoderOMXComponent::onReset();
         surface=false;native_enabled=false;metadata=false;mOutputFormat=OMX_COLOR_FormatYUV420Planar;
