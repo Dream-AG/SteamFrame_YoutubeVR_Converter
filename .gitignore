@@ -1,0 +1,34 @@
+# Rules here are anchored to the repository root (leading /) on purpose: frameport/ ships .png/.dex artifacts and
+# has its own frameport/.gitignore for its build outputs.
+
+# Local working files (APKs, decompiled code, notes, tools). Never commit.
+/.research/
+/backups/
+
+# The YouTube VR APK or anything taken from it, anywhere in the tree
+*.apk
+*.apks
+*.xapk
+*.apkm
+*.obb
+
+# Keys, credentials and per-machine settings, anywhere in the tree
+*.keystore
+*.jks
+*.pem
+known_hosts
+settings.local.json
+*.local.md
+
+# Screenshots and photos at the top level
+/*.png
+/*.jpg
+/*.jpeg
+
+# Python / editor leftovers
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.vscode/
+.idea/

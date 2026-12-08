@@ -1,0 +1,37 @@
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+*.egg-info/
+parity-out/
+parity-report.md
+*.keystore
+*.apk
+.pytest_cache/
+native/.cache
+native/**/build/
+# per-machine editor/assistant settings and maintainer-local notes (home paths, accounts, credentials)
+settings.local.json
+*.local.md
+# outputs of `frameport report` / `parity` / ruff
+REPORT.md
+.ruff_cache/
+.eval-home/
+.eval-results/
+.*/worktrees/
+
+# project page (site/)
+site/node_modules/
+site/dist/
+site/.astro/
+site/public/media/
+site/src/assets/media/
+site/media-hq/
+site/public/s
+site/public/setup.sh
+
+# Impeccable design-tool files (kept local, not in the repo)
+/PRODUCT.md
+/DESIGN.md
+/.impeccable/
