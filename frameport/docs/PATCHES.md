@@ -783,7 +783,7 @@ Plays the game's videos on the Frame's video hardware, so 4K and 8K video runs s
 
 Shows the menus and player controls of Google Impress apps (for example YouTube VR's immersive mode) instead of black rectangles.
 
-- `frame.impress_view_display_size` · also for 2D apps · revision 10
+- `frame.impress_view_display_size` · also for 2D apps · revision 11
 - **Changes:** Changes the APK (a rebuild and reinstall apply it).
 - **Suggested (on):** YouTube VR's immersive menus are otherwise black rectangles on Lepton.
 - **Catalog games (1):** YouTube VR.
@@ -1610,7 +1610,7 @@ Stops Meta's old VR library from closing the game at start (for example Jurassic
 
 YouTube VR uses its quality list that goes up to 8K (4320p).
 
-- `frame.youtube_8k_list` · also for 2D apps
+- `frame.youtube_8k_list` · also for 2D apps · revision 2
 - **Changes:** Changes the APK (a rebuild and reinstall apply it).
 - **Suggested:** not automatically; set on the game page (Customize), by a recipe or after a launch test.
 - **Source:** [patches/frame/youtube_8k_list.py](../src/frameport/patches/frame/youtube_8k_list.py)
@@ -1621,7 +1621,7 @@ YouTube VR uses its quality list that goes up to 8K (4320p).
 
 Lets YouTube's flat panel enter immersive VR and compiles its video shaders on Lepton.
 
-- `frame.youtube_hybrid_mode` · also for 2D apps · revision 4
+- `frame.youtube_hybrid_mode` · also for 2D apps · revision 5
 - **Changes:** Changes the APK (a rebuild and reinstall apply it).
 - **Suggested (on):** YouTube's panel otherwise rejects its immersive activity on Lepton's Valve Android identity.
 - **Requires:** [`device.hybrid_app`](#device-hybrid_app)

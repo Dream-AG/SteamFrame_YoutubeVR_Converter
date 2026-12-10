@@ -4,13 +4,13 @@ from frameport.apk.dex import Dex
 from frameport.patches.frame import youtube_8k_list as y
 
 
-def _flag_method(name: str, flag: int) -> dexgen.Method:
+def _flag_method(name: str, flag: int, read=y.FLAG_READ, regs=(0, 1)) -> dexgen.Method:
     a = dexgen.Asm()
     a.op(0x17, flag & 0xFFFF, flag >> 16)  # const-wide/32 v0
-    a.invoke("static", dexgen.M(*y.FLAG_READ), [0, 1])
+    a.invoke("static", dexgen.M(*read), list(regs))
     a.move_result("", 0)
     a.ret("", 0)
-    return dexgen.Method(name, "()Z", dexgen.ACC_PUBLIC | dexgen.ACC_STATIC, 2, 2, a)
+    return dexgen.Method(name, "()Z", dexgen.ACC_PUBLIC | dexgen.ACC_STATIC, 3, 3, a)
 
 
 def test_turns_on_only_the_8k_flag():
@@ -19,6 +19,14 @@ def test_turns_on_only_the_8k_flag():
     dex = Dex(dexgen.build([cls]))
     assert y.patch_dex(dex) == [f"{y.FLAGS_CLASS}.ca"]
     assert y.patch_dex(Dex(dex.finish())) == []  # already returns early
+
+
+def test_renamed_flag_reader_with_newer_read_call_is_found():
+    """YouTube 1.92.11: another class and method name, and the read takes an extra int before the flag id."""
+    cls = dexgen.ClassDef("Lqmf;")
+    cls.methods = [_flag_method("cN", y.FLAG, ("Loiw;", "j", "(IJ)Z"), (2, 0, 1))]
+    dex = Dex(dexgen.build([cls]))
+    assert y.patch_dex(dex) == ["Lqmf;.cN"]
 
 
 

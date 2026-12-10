@@ -6,7 +6,11 @@ reports a Quest 3: playback reports show `lmq.2160` and no 4320 entry in the men
 return true. It also reports Android 12 (SDK 32), as a Quest 3 does, in the client info YouTube sends its servers
 with every request (InnerTube ClientInfo osVersion/androidSdkVersion; Lepton is Android 11, SDK 30); Android itself
 and the app's own API checks keep the real values. With both, YouTube's servers send 8K AV1 streams, which the experimental 8K video codec decodes. Off by
-default: an optional setup together with device.build_identity and the experimental 8K codec.
+default: an optional setup together with the experimental 8K codec.
+
+Both methods are found by what they do, in any class: their obfuscated names change between YouTube releases
+(1.88.10: Lqjs;.ca reading the flag with Logc;.i(J)Z, Lorl;.c filling ClientInfo; 1.92.11: Lqmf;.cN with
+Loiw;.j(IJ)Z, Lovb;.c). Each must be found exactly once, or nothing is reported as patched.
 """
 from __future__ import annotations
 
@@ -16,9 +20,12 @@ from ...apk.dex import Dex
 from ..base import ApkContext, Patch, register
 
 PACKAGE = "com.google.android.apps.youtube.vr.oculus"
+# Names in YouTube 1.88.10, used by the tests only.
 FLAGS_CLASS = "Lqjs;"
 FLAG = 45616824  # 0x2b80eb8
 FLAG_READ = ("Logc;", "i", "(J)Z")
+# The flag reader's one call: (J)Z in 1.88.10, (IJ)Z in 1.92.11 (an extra int before the flag id).
+FLAG_READ_DESCRIPTORS = {"(J)Z", "(IJ)Z"}
 CLIENT_INFO = "Lcom/google/protos/youtube/api/innertube/InnertubeContext$ClientInfo;"
 SDK_INT = ("Landroid/os/Build$VERSION;", "I", "SDK_INT")
 RELEASE = ("Landroid/os/Build$VERSION;", "Ljava/lang/String;", "RELEASE")
@@ -29,8 +36,8 @@ CLIENT_INFO_BUILDER = "Lorl;"
 def _reads_flag(dex: Dex, code: int) -> bool:
     for _pos, units in dex._insns(code):
         if units[0] & 0xFF == 0x17 and (units[1] | units[2] << 16) == FLAG:  # const-wide/32
-            calls = {(dex.method(i)[0], dex.method(i)[1], dex.descriptor(i)) for i in dex.invoked(code)}
-            return calls == {FLAG_READ}
+            calls = {dex.descriptor(i) for i in dex.invoked(code)}
+            return len(dex.invoked(code)) == 1 and calls <= FLAG_READ_DESCRIPTORS
     return False
 
 
@@ -41,8 +48,12 @@ def client_info_version(dex: Dex) -> list[str]:
     release = dex.find_string(CLIENT_RELEASE)
     if release is None or release > 0xFFFF:
         return done
-    for idx, code in dex.class_methods(CLIENT_INFO_BUILDER):
-        if dex.descriptor(idx) != "()Lwwx;":
+    sdk_field = dex.field_index(SDK_INT)
+    if sdk_field is None or sdk_field > 0xFFFF:
+        return done
+    needle = struct.pack("<H", sdk_field)
+    for cls, idx, code in dex.all_methods():
+        if needle not in dex.code_bytes(code) or not dex.descriptor(idx).startswith("()L"):
             continue
         insns = list(dex._insns(code))
         sdk, rel = [], []
@@ -61,16 +72,18 @@ def client_info_version(dex: Dex) -> list[str]:
         (sp, sa), (rp, ra) = sdk[0], rel[0]
         struct.pack_into("<2H", dex.data, base + 2 * sp, 0x13 | sa << 8, CLIENT_SDK)  # const/16 vAA, #32
         struct.pack_into("<2H", dex.data, base + 2 * rp, 0x1A | ra << 8, release)  # const-string vAA, "12"
-        done.append(f"{CLIENT_INFO_BUILDER}.{dex.method(idx)[1]}")
+        done.append(f"{cls}.{dex.method(idx)[1]}")
     return done
+
 
 
 def patch_dex(dex: Dex) -> list[str]:
     done = []
-    for idx, code in dex.class_methods(FLAGS_CLASS):
-        if code and dex.descriptor(idx) == "()Z" and _reads_flag(dex, code):
+    needle = FLAG.to_bytes(4, "little")
+    for cls, idx, code in dex.all_methods():
+        if needle in dex.code_bytes(code) and dex.descriptor(idx) == "()Z" and _reads_flag(dex, code):
             if dex.return_early(code, "Z", boolean_value=True):
-                done.append(f"{FLAGS_CLASS}.{dex.method(idx)[1]}")
+                done.append(f"{cls}.{dex.method(idx)[1]}")
     return done
 
 
@@ -82,6 +95,7 @@ class YouTube8kList(Patch):
                    "lists 8K (FramePort's experimental 8K build). Experimental.")
     summary = "YouTube VR uses its quality list that goes up to 8K (4320p)."
     order = 50
+    revision = 2  # 2: methods found in any class (YouTube 1.92.11 renamed them)
     needs_vr = False
     default_on = False
 
@@ -93,7 +107,7 @@ class YouTube8kList(Patch):
         client: list[str] = []
         for name in sorted(n for n in ctx.ws.names() if n.startswith("classes") and n.endswith(".dex")):
             data = ctx.ws.read(name)
-            if FLAGS_CLASS.encode() not in data and CLIENT_INFO.encode() not in data:
+            if FLAG.to_bytes(4, "little") not in data and CLIENT_INFO.encode() not in data:
                 continue
             dex = Dex(data)
             methods = patch_dex(dex)

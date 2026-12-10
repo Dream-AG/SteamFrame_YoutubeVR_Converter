@@ -1121,9 +1121,105 @@ CARET_SMALI = f""".class public final {CARET}
     return-void
 .end method
 """
+# YouTube 1.92 draws its main page ("//BROWSE") through RenderViewToOpenXr: its own OpenXR swapchain, composited
+# as a separate layer that Quest depth-sorts against the scene with XR_FB_composition_layer_depth_test. The Frame's
+# runtime has no such extension, so that layer covered every panel of the scene (the sign-in pop-up stayed hidden
+# behind it while taking the pointer) and went black after a dialog closed. YouTube still attaches
+# Reels through AndroidViewTextureApi, inside the scene, when depth testing is unavailable; the main page gets the
+# same: the static factory that builds RenderViewToOpenXr attaches the view through YouTube's texture-path method
+# instead, with the AndroidViewTextureApi the activity created last (Panels.api, set by its constructor). Everything
+# is found by unobfuscated class names and method shapes; when anything doesn't match, nothing changes.
+DIRECT = "Lcom/google/android/apps/youtube/vr/impress/RenderViewToOpenXr;"
+TEXTURE_API = "Lcom/google/ar/imp/core/scripting/viewtexture/AndroidViewTextureApi;"
+PANELS = "Lcom/frameport/impress/Panels;"
+FUTURE = "Lcom/google/common/util/concurrent/ListenableFuture;"
+NODE = "Lcom/google/ar/imp/core/scripting/Node;"
+PANELS_SMALI = f""".class public final {PANELS}
+.super Ljava/lang/Object;
+
+.field public static volatile api:{TEXTURE_API}
+"""
+_DIRECT_FACTORY = re.compile(
+    r"\.method public static (?P<name>[\w$]+)\(Lcom/google/ar/imp/view/View;(?P<host>L[^;]+;)" + re.escape(NODE)
+    + r"Landroid/view/View;IILjava/lang/Float;\)" + re.escape(FUTURE) + r"\n(?P<body>.*?)\.end method", re.S)
+_REGISTERS = re.compile(r"^([ \t]*)\.registers (\d+)\n", re.M)
+
+
+def _texture_attach(text: str, host: str) -> str | None:
+    """YouTube's texture-path attach method in the same class: (AndroidViewTextureApi, Node, View, Integer width,
+    Integer height, Float corner radius, Integer blend priority, host) -> ListenableFuture."""
+    sig = (f"({TEXTURE_API}{NODE}Landroid/view/View;Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Float;"
+           f"Ljava/lang/Integer;{host}){FUTURE}")
+    names = re.findall(r"\.method public static ([\w$]+)" + re.escape(sig) + r"\n", text)
+    return f"{names[0]}{sig}" if len(names) == 1 else None
+
+
+def patch_direct_smali(text: str) -> str | None:
+    """The class with its RenderViewToOpenXr factory sending views through the texture path, or None."""
+    if PANELS in text:
+        return None
+    cls = re.search(r"^\.class [^\n]*?(L[^;\s]+;)$", text, re.M)
+    factories = [m for m in _DIRECT_FACTORY.finditer(text) if f"new-instance" in m["body"]
+                 and re.search(r"new-instance [vp]\d+, " + re.escape(DIRECT), m["body"])]
+    if not cls or len(factories) != 1:
+        return None
+    m = factories[0]
+    attach = _texture_attach(text, m["host"])
+    # the factory's own result mapping and future transform (its last lines), reused for the texture path's future
+    mapping = re.findall(r"invoke-direct \{[vp]\d+, [vp]\d+, [vp]\d+, [vp]\d+, [vp]\d+\}, (L[^;]+;)-><init>"
+                         r"\(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;I\)V", m["body"])
+    transform = re.findall(r"invoke-static \{[vp]\d+, [vp]\d+, [vp]\d+\}, (L[^;]+;->[\w$]+\(" + re.escape(FUTURE)
+                           + r"L[^;]+;Ljava/util/concurrent/Executor;\)" + re.escape(FUTURE) + r")", m["body"])
+    regs = _REGISTERS.search(m["body"])
+    if not attach or len(mapping) != 1 or len(transform) != 1 or not regs:
+        return None
+    total = int(regs.group(2))
+    params = 7  # static: View, host, Node, View, int, int, Float
+    if total - params < 8 or total > 16:  # v0-v7 for the range call; p registers must stay 4-bit
+        if total > 16:
+            return None
+        total = params + 8
+    owner = cls.group(1)
+    head = (f"{regs.group(1)}.registers {total}\n"
+            f"    sget-object v0, {PANELS}->api:{TEXTURE_API}\n"
+            f"    if-eqz v0, :fp_direct_swapchain\n"
+            f"    move-object v1, p2\n"
+            f"    move-object v2, p3\n"
+            f"    invoke-static {{p4}}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;\n"
+            f"    move-result-object v3\n"
+            f"    invoke-static {{p5}}, Ljava/lang/Integer;->valueOf(I)Ljava/lang/Integer;\n"
+            f"    move-result-object v4\n"
+            f"    move-object v5, p6\n"
+            f"    const/4 v6, 0x0\n"
+            f"    move-object v7, p1\n"
+            f"    invoke-static/range {{v0 .. v7}}, {owner}->{attach}\n"
+            f"    move-result-object v0\n"
+            f"    new-instance v1, {mapping[0]}\n"
+            f"    invoke-direct {{v1, p1, p2, p3, v6}}, {mapping[0]}-><init>(Ljava/lang/Object;Ljava/lang/Object;"
+            f"Ljava/lang/Object;I)V\n"
+            f"    invoke-static {{}}, Lcom/google/common/util/concurrent/MoreExecutors;->directExecutor()"
+            f"Ljava/util/concurrent/Executor;\n"
+            f"    move-result-object v2\n"
+            f"    invoke-static {{v0, v1, v2}}, {transform[0]}\n"
+            f"    move-result-object v0\n"
+            f"    return-object v0\n"
+            f"    :fp_direct_swapchain\n")
+    body = m["body"][:regs.start()] + head + m["body"][regs.end():]
+    start = m.start("body")
+    return text[:start] + body + text[m.end("body"):]
+
+
+def _capture_texture_api(text: str) -> str | None:
+    """AndroidViewTextureApi's constructors record the new instance in Panels.api."""
+    out, n = re.subn(r"(\.method public constructor <init>\([^\n]*\n.*?)([ \t]*return-void\n)",
+                     lambda m: m.group(1) + f"    sput-object p0, {PANELS}->api:{TEXTURE_API}\n" + m.group(2),
+                     text, flags=re.S)
+    return out if n else None
+
+
 HELPERS = {"SizeFix.smali": SIZE_FIX_SMALI, "KeepPresentation.smali": KEEP_SMALI, "Diag.smali": DIAG_SMALI,
            "Keys.smali": KEYS_SMALI, "KeysHandler.smali": KEYS_HANDLER_SMALI,
-           "Caret.smali": CARET_SMALI}
+           "Caret.smali": CARET_SMALI, "Panels.smali": PANELS_SMALI}
 
 _CALL = re.compile(
     r"[ \t]*invoke-virtual/range \{v\d+ \.\. v\d+\}, " + re.escape(CREATE) + r"\n"
@@ -1149,12 +1245,16 @@ def _method(text: str, header: str) -> re.Match | None:
     return re.search(r"\.method " + re.escape(header) + r"\n.*?\.end method", text, re.S)
 
 
-def _edit(text: str, header: str, fn) -> str | None:
-    m = _method(text, header)
-    if not m:
-        return None
-    body = fn(m.group(0))
-    return None if body is None else text[:m.start()] + body + text[m.end():]
+def _edit(text: str, header: str | tuple[str, ...], fn) -> str | None:
+    """Apply fn to the method `header`; with a tuple, to the first of those methods where fn matches."""
+    for one in (header,) if isinstance(header, str) else header:
+        m = _method(text, one)
+        if not m:
+            continue
+        body = fn(m.group(0))
+        if body is not None:
+            return text[:m.start()] + body + text[m.end():]
+    return None
 
 
 def _locals(body: str) -> int:
@@ -1265,7 +1365,8 @@ def _dismiss_on_release(body: str) -> str | None:
     return _CANCEL.sub(lambda m: m[1] + PRESENTATION + "->dismiss()V", body)
 
 
-EDITS = (("private initializeOnMainThread()V", _schedule_after(_CALL)),
+# YouTube 1.88.10 creates the display in initializeOnMainThread; 1.92.11 moved it to createVirtualDisplayAndPresentation.
+EDITS = ((("private initializeOnMainThread()V", "private createVirtualDisplayAndPresentation()V"), _schedule_after(_CALL)),
          ("private synthetic lambda$setSurface$0(Landroid/view/Surface;)V", _schedule_after(_SET_SURFACE)),
          ("private startPresentation()V", _keep_presentation),
          (f"private synthetic lambda$dispatchTouchEventToView$0({EVENT})V", _stabilize_touch),
@@ -1370,6 +1471,11 @@ def rewrite_dex(data: bytes, jar: Path) -> tuple[bytes, bytes] | None:
         if fixed is None:
             return None
         smali.write_text(fixed, encoding="utf-8")
+        api = out_dir / (TEXTURE_API[1:-1] + ".smali")
+        if api.exists():
+            captured = _capture_texture_api(api.read_text(encoding="utf-8"))
+            if captured:
+                api.write_text(captured, encoding="utf-8")
         extra_dir = tmp / "extra"
         moved = extra_dir / MOVED
         moved.parent.mkdir(parents=True)
@@ -1389,6 +1495,35 @@ def rewrite_dex(data: bytes, jar: Path) -> tuple[bytes, bytes] | None:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def rewrite_direct_dex(data: bytes, jar: Path) -> bytes | None:
+    """Disassemble the dex holding YouTube's RenderViewToOpenXr factory, send it through the texture path and
+    reassemble. None when no class matches exactly once."""
+    tmp = Path(tempfile.mkdtemp(prefix="fp-direct-"))
+    try:
+        src = tmp / "in.dex"
+        src.write_bytes(data)
+        out_dir = tmp / "smali"
+        _java(["-cp", str(jar), "org.jf.baksmali.Main", "d", str(src), "-o", str(out_dir)], "baksmali")
+        needle = f"{DIRECT}-><init>"
+        fixed = []
+        for path in out_dir.rglob("*.smali"):
+            text = path.read_text(encoding="utf-8")
+            if needle not in text:
+                continue
+            out = patch_direct_smali(text)
+            if out:
+                fixed.append((path, out))
+        if len(fixed) != 1:
+            return None
+        fixed[0][0].write_text(fixed[0][1], encoding="utf-8")
+        api = "26" if data[4:7] >= b"038" else "15"
+        _java(["-cp", str(jar), "org.jf.smali.Main", "a", str(out_dir), "-o", str(tmp / "out.dex"), "--api", api],
+              "smali")
+        return (tmp / "out.dex").read_bytes()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 class ImpressViewDisplaySize(Patch):
     id = "frame.impress_view_display_size"
     title = "Impress: show its Android panels (menus, controls)"
@@ -1398,7 +1533,7 @@ class ImpressViewDisplaySize(Patch):
                    "show as black rectangles. The app re-sends each screen's size shortly after creating it and "
                    "keeps its panels open, as newer Android does.")
     order = 50
-    revision = 10
+    revision = 11  # 11: YouTube 1.92's direct-swapchain main page drawn in the scene
     needs_vr = False
 
     def applies(self, a):
@@ -1420,6 +1555,7 @@ class ImpressViewDisplaySize(Patch):
         if not jar:
             ctx.checks.append(("Impress panel size", False, "OVRPort (smali) not installed"))
             return False
+        done = False
         for name in hits:
             out = rewrite_dex(ctx.ws.read(name), jar)
             if out:
@@ -1428,9 +1564,28 @@ class ImpressViewDisplaySize(Patch):
                 ctx.ws.put(extra, out[1])
                 ctx.notes.append(f"{name}: Impress view classes patched and moved to {extra} (panel sizes, panels kept)")
                 ctx.checks.append(("Impress panel size", True, "panels get their real size"))
-                return True
-        ctx.checks.append(("Impress panel size", False, "createVirtualDisplay call not recognised"))
-        return False
+                done = True
+                break
+        if not done:
+            ctx.checks.append(("Impress panel size", False, "createVirtualDisplay call not recognised"))
+            return False
+        direct = [n for n in names if DIRECT[1:-1].encode() in ctx.ws.read(n)]
+        if not direct:
+            ctx.checks.append(("YouTube main page drawn in the scene", None, "no direct-swapchain panels in this app"))
+            return True
+        moved = None
+        for name in direct:
+            out = rewrite_direct_dex(ctx.ws.read(name), jar)
+            if out:
+                ctx.ws.put(name, out)
+                moved = name
+                break
+        ctx.checks.append(("YouTube main page drawn in the scene", moved is not None,
+                           f"{moved}: direct-swapchain panels use the texture path" if moved
+                           else "RenderViewToOpenXr factory not recognised"))
+        if moved:
+            ctx.notes.append(f"{moved}: YouTube's direct-swapchain panels attached through AndroidViewTextureApi")
+        return True
 
 
 register(ImpressViewDisplaySize)

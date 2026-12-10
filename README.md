@@ -1,8 +1,8 @@
 # YouTube VR on Steam Frame
 
-Runs the Meta Quest build of YouTube VR (`com.google.android.apps.youtube.vr.oculus`, tested with 1.88.10) on the
-Valve Steam Frame. It is built on [FramePort](https://github.com/spoopyghosty0/frameport), which converts Quest apps
-for the Frame and runs them in Valve's Lepton (Android) container.
+Runs the Meta Quest build of YouTube VR (`com.google.android.apps.youtube.vr.oculus`, tested with 1.88.10 and
+1.92.11) on the Valve Steam Frame. It is built on [FramePort](https://github.com/spoopyghosty0/frameport), which
+converts Quest apps for the Frame and runs them in Valve's Lepton (Android) container.
 
 This repository contains no YouTube files. You bring your own copy of the YouTube VR APK; FramePort patches it on
 your PC and installs it on your Frame.
@@ -19,7 +19,7 @@ your PC and installs it on your Frame.
 - The Mixed Reality environment shows the Frame's passthrough camera view around YouTube's panels.
 
 Optional, off by default: 8K60 (AV1 on the Frame's hardware decoder). One command turns it on or off, see
-[Optional: 8K](#optional-8k).
+[EXPERIMENTAL: 8K](#optional-8k).
 
 ## What you need
 
@@ -62,9 +62,10 @@ uv run frameport install com.google.android.apps.youtube.vr.oculus
 
 To update YouTube later, use **Update with a newer APK…** in the game's menu (or `frameport new-version`).
 
-## Optional: 8K
+## EXPERIMENTAL: 8K - OFF BY DEFAULT
 
-Experimental and off by default. With YouTube VR installed as above, open a terminal in the repository's
+Experimental and off by default, because it replaces FramePort's video codec on the Frame with an 8K build that decodes AV1 on the Frame's hardware decoder. It has only been tested on one Frame so far, and since every app FramePort installs uses this codec, the change can affect other apps too. Some 8K videos stutter, and 8K depends on YouTube treating the device as Android 12, which may change at any time.
+With YouTube VR installed as above, open a terminal in the repository's
 `extras/youtube-8k` folder and run:
 
 ```
@@ -82,6 +83,11 @@ Read [extras/youtube-8k/README.md](extras/youtube-8k/README.md) first: it lists 
 
 ## If something goes wrong
 
+- **The install stops with "the game failed its checks"** and a check such as "YouTube hybrid immersive gate" or
+  "Impress panel size" marked FAIL: your YouTube version changed the code a patch looks for. FramePort's patches find
+  YouTube's code by what it does rather than by name, so most updates install as they are, but a larger rewrite can
+  stop one. Nothing was installed on the Frame. Use an APK of a tested version (see the top of this page), or open an
+  issue with the version number and the list of checks.
 - **YouTube shows an empty home page or asks you to sign in again** after an update: sign in again in YouTube. The
   Frame sometimes clears app keys when an app is replaced.
 - **A video keeps stopping to buffer:** that is YouTube waiting for data. Pick a lower quality or try again later.
@@ -98,7 +104,7 @@ turns on these patches in addition to FramePort's defaults:
 |---|---|
 | `frame.youtube_hybrid_mode` | Lets YouTube's panel enter immersive mode on the Frame's Android identity, keeps "Go to panel mode" in immersive view, and fixes YouTube's video shaders for the Frame's GL driver. |
 | `frame.start_activity` | Starts YouTube in its immersive activity. |
-| `frame.impress_view_display_size` | Makes YouTube's panels draw at their real size (Android 11 left them at 1x1 pixel) and forwards typing to them. |
+| `frame.impress_view_display_size` | Makes YouTube's panels draw at their real size (Android 11 left them at 1x1 pixel), forwards typing to them, and draws the home page inside YouTube's scene like the other panels (YouTube 1.92 puts it on a separate layer that only a Quest sorts correctly, so on the Frame it covered the sign-in window). |
 | `frame.media_surface_retry` | The video decoder retries when its picture surface is still busy. |
 | `frame.static_openxr_loader` | Handles YouTube's built-in OpenXR loader. |
 | `frame.hw_video_decode` | FramePort's video codec (H.264 and HEVC on the hardware decoder, VP9 in software). |
@@ -127,11 +133,6 @@ please open an issue with FramePort's diagnostics (game page → Troubleshoot).
 | `extras/youtube-8k/` | The optional 8K video codec, its installer and instructions. Not used unless you install it. |
 
 Tests: `cd frameport`, `uv sync --extra dev`, `uv run pytest`.
-
-## What not to share
-
-Never commit or publish the original or patched YouTube VR APK, anything extracted from it, signing keys, SSH keys,
-or account data. FramePort keeps its signing keys and your library in its own data folder, outside this repository.
 
 ## License
 

@@ -163,3 +163,60 @@ def test_size_fix_after_the_apps_own_resize():
     s = ivd.SIZE_FIX_SMALI
     assert f"{ivd.HELPER}->latest:Ljava/util/WeakHashMap;" in s and "if-ne v1, p0, :end" in s
     assert "invoke-virtual {v10}, Landroid/view/View;->getWidth()I" in s
+
+
+def test_display_creation_found_in_either_method():
+    """YouTube 1.92.11 moved createVirtualDisplay from initializeOnMainThread to createVirtualDisplayAndPresentation."""
+    text = (".method private initializeOnMainThread()V\n    return-void\n.end method\n"
+            ".method private createVirtualDisplayAndPresentation()V\n    nop\n.end method\n")
+    headers = ivd.EDITS[0][0]
+    assert "private createVirtualDisplayAndPresentation()V" in headers
+    out = ivd._edit(text, headers, lambda body: body.replace("nop", "const/4 v0, 0x0") if "nop" in body else None)
+    assert out is not None and "const/4 v0, 0x0" in out and out.count("return-void") == 1
+
+
+_FUTURE = "Lcom/google/common/util/concurrent/ListenableFuture;"
+_NODE = "Lcom/google/ar/imp/core/scripting/Node;"
+_API = "Lcom/google/ar/imp/core/scripting/viewtexture/AndroidViewTextureApi;"
+
+
+def _direct_class(with_attach=True):
+    """The shape of YouTube 1.92.11's gdi: a RenderViewToOpenXr factory and the texture-path attach method."""
+    attach = (f".method public static d({_API}{_NODE}Landroid/view/View;Ljava/lang/Integer;Ljava/lang/Integer;"
+              f"Ljava/lang/Float;Ljava/lang/Integer;Lgdn;){_FUTURE}\n    .registers 9\n    const/4 v0, 0x0\n"
+              f"    return-object v0\n.end method\n") if with_attach else ""
+    return (".class public final Lgdi;\n.super Ljava/lang/Object;\n\n"
+            f".method public static c(Lcom/google/ar/imp/view/View;Lgdn;{_NODE}Landroid/view/View;IILjava/lang/Float;)"
+            f"{_FUTURE}\n    .registers 16\n"
+            f"    new-instance v0, {ivd.DIRECT}\n"
+            f"    invoke-direct/range {{v0 .. v8}}, {ivd.DIRECT}-><init>(Landroid/content/Context;"
+            f"Lcom/google/ar/imp/view/View;Lgdn;ILandroid/view/View;IIF)V\n"
+            f"    new-instance p1, Lgdg;\n    const/4 p3, 0x1\n"
+            f"    invoke-direct {{p1, v3, p2, v5, p3}}, Lgdg;-><init>(Ljava/lang/Object;Ljava/lang/Object;"
+            f"Ljava/lang/Object;I)V\n"
+            f"    invoke-static {{p0, p1, p2}}, Lvkl;->x({_FUTURE}Lvoi;Ljava/util/concurrent/Executor;){_FUTURE}\n"
+            f"    move-result-object p0\n    return-object p0\n.end method\n\n" + attach)
+
+
+def test_youtube_main_page_goes_through_the_texture_path():
+    out = ivd.patch_direct_smali(_direct_class())
+    assert out is not None
+    head = out[out.index(".method public static c("):out.index(":fp_direct_swapchain\n    new-instance v0")]
+    assert f"sget-object v0, {ivd.PANELS}->api:{_API}" in head
+    assert f"invoke-static/range {{v0 .. v7}}, Lgdi;->d({_API}" in head
+    assert "Lgdg;-><init>(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;I)V" in head
+    assert f"Lvkl;->x({_FUTURE}Lvoi;Ljava/util/concurrent/Executor;){_FUTURE}" in head
+    assert ivd.patch_direct_smali(out) is None  # already patched
+
+
+def test_youtube_main_page_left_alone_without_the_texture_path_method():
+    assert ivd.patch_direct_smali(_direct_class(with_attach=False)) is None
+
+
+def test_texture_api_constructor_is_recorded():
+    text = (f".class public final {_API}\n.super Ljava/lang/Object;\n"
+            ".method public constructor <init>(Lcom/google/ar/imp/core/scripting/ApiBridge;)V\n    .registers 2\n"
+            "    invoke-direct {p0}, Ljava/lang/Object;-><init>()V\n    return-void\n.end method\n")
+    out = ivd._capture_texture_api(text)
+    assert out is not None and f"sput-object p0, {ivd.PANELS}->api:{_API}\n    return-void" in out
+    assert "Panels.smali" in ivd.HELPERS

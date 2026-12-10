@@ -4,7 +4,8 @@ from pathlib import Path
 
 from frameport.apk.dex import Dex
 from frameport.apk.dexgen import ACC_PUBLIC, ACC_STATIC, Asm, ClassDef, F, M, Method, build
-from frameport.patches.frame.youtube_hybrid_mode import (ACTIVITY, BUILD, DEVICE_CLASS, PANEL_SWITCH_STRINGS, SELECTOR_CLASS,
+from frameport.patches.frame.youtube_hybrid_mode import (ACTIVITY, BUILD, DEVICE_CLASS, IMPRESS_ACTIVITY, SELECTOR_FLAG,
+                                                       PANEL_SWITCH_STRINGS, SELECTOR_CLASS,
                                                        patch_dex)
 
 
@@ -45,16 +46,52 @@ def test_similar_method_without_cpu_abi_check_is_not_patched():
 
 def test_legacy_renderer_selector_chooses_impress():
     code = Asm()
+    code.op(0x17, SELECTOR_FLAG & 0xFFFF, SELECTOR_FLAG >> 16)  # const-wide/32 v0
     code.invoke("static", M(SELECTOR_CLASS, "g", f"({ACTIVITY})Z"), [0])
     code.invoke("static", M(SELECTOR_CLASS, "l", f"({ACTIVITY})Z"), [0])
     code.invoke("static", M("Logc;", "h", "(JZ)Z"), [0, 1, 0])
     code.const4(0, 0)
     code.ret("", 0)
     method = Method("m", f"({ACTIVITY})Z", ACC_PUBLIC, 2, 3, code)
-    dex = Dex(build([ClassDef(SELECTOR_CLASS, methods=[method])]))
+    dex = Dex(build([ClassDef(SELECTOR_CLASS, methods=[method, _impress_name()])]))
     assert patch_dex(dex) == [f"{SELECTOR_CLASS}.m"]
     off = dex.code_items(SELECTOR_CLASS, "m")[0]
     assert list(struct.unpack_from("<2H", dex.data, off + 16)) == [0x1012, 0x000F]
+
+
+def _impress_name():
+    code = Asm()
+    code.const_string(0, IMPRESS_ACTIVITY)
+    code.const4(0, 1)
+    code.ret("", 0)
+    return Method("g", f"({ACTIVITY})Z", ACC_PUBLIC, 2, 2, code)
+
+
+def test_renamed_selector_with_newer_flag_call_is_found():
+    """YouTube 1.92.11: other class and method names, and the server flag takes an extra int."""
+    cls = "Lgpx;"
+    code = Asm()
+    code.op(0x17, SELECTOR_FLAG & 0xFFFF, SELECTOR_FLAG >> 16)  # const-wide/32 v0
+    code.invoke("virtual", M(cls, "g", f"({ACTIVITY})Z"), [1, 2])
+    code.invoke("static", M(cls, "n", f"({ACTIVITY})Z"), [2])
+    code.invoke("virtual", M("Lzzz;", "i", "(IJZ)Z"), [0, 0, 0, 0, 0])
+    code.const4(0, 0)
+    code.ret("", 0)
+    method = Method("e", f"({ACTIVITY})Z", ACC_PUBLIC, 3, 5, code)
+    dex = Dex(build([ClassDef(cls, methods=[method, _impress_name()])]))
+    assert patch_dex(dex) == [f"{cls}.e"]
+
+
+def test_selector_in_a_class_without_the_impress_activity_is_left_alone():
+    code = Asm()
+    code.op(0x17, SELECTOR_FLAG & 0xFFFF, SELECTOR_FLAG >> 16)  # const-wide/32 v0
+    code.invoke("static", M(SELECTOR_CLASS, "g", f"({ACTIVITY})Z"), [0])
+    code.invoke("static", M(SELECTOR_CLASS, "l", f"({ACTIVITY})Z"), [0])
+    code.invoke("static", M("Logc;", "h", "(JZ)Z"), [0, 1, 0])
+    code.const4(0, 0)
+    code.ret("", 0)
+    method = Method("m", f"({ACTIVITY})Z", ACC_PUBLIC, 2, 3, code)
+    assert patch_dex(Dex(build([ClassDef(SELECTOR_CLASS, methods=[method])]))) == []
 
 
 def test_glshim_source_contains_external_oes_bias_fix():
